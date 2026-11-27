@@ -249,6 +249,16 @@ class LibraryManager:
 
         return [t[1] for t in normal]
 
+    def native_classpath(self, version_j):
+        """返回 natives jar 列表，需要加进 classpath。
+
+        LWJGL 3.3+ 的原生库按 <os>/<arch> 打包在 jar 里，新版本（如 26.x）
+        的 JVM 参数把 java.library.path 指到 natives 的子目录，靠 LWJGL 自己
+        从 classpath 的 jar 解压加载，所以 natives jar 必须进 classpath。
+        """
+        _, natives = self._download_tasks(version_j)
+        return [t[1] for t in natives]
+
     def extract_natives(self, version_id, version_j, progress_cb=None):
         """下载并解压原生库到版本目录。"""
         _, natives = self._download_tasks(version_j)

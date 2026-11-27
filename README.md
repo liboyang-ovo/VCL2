@@ -28,7 +28,7 @@
 |---|---|---|
 | Python | **3.8+** | Windows 7 最高只能装 Python 3.8，本项目按 3.8 语法编写 |
 | 依赖 | **无** | 不需要 pip 安装任何东西，tkinter 随 Python 自带 |
-| 系统 | Win7 SP1 及以上 | Win7 需先装 KB2533623 与 VC++ 2015-2019 运行库（Python 3.8 的要求） |
+| 系统 | Win7 SP1 及以上 | Win7 需先装 **KB2533623**、**KB2999226（通用 C 运行时 UCRT）** 与 VC++ 2015-2019 运行库。缺 KB2999226 时 Python 3.8 会报 `api-ms-win-crt-runtime-l1-1-0.dll` 找不到，打包后的 VCL2.exe 同样需要 |
 
 > 2.0 起已移除 PySide6：它只支持 Windows 10+，在 Win7 上根本装不上。
 
@@ -55,6 +55,8 @@ python main.py fabric list 1.21.1
 python main.py fabric install 1.21.1 --loader 0.16.9
 python main.py mod search 小地图
 python main.py mod install 1.21.1 小地图
+python main.py mod search jei --source curseforge      # CurseForge 搜索
+python main.py mod install 1.21.1 --source curseforge --slug jei   # 免 Key 按 slug 安装
 python main.py java check
 python main.py config show
 python main.py config set max_ram 4096
@@ -70,6 +72,23 @@ python main.py config set max_ram 4096
 ```
 
 `list` / `fabric list` / `mod search` 支持 `--json`，方便脚本处理。
+
+每个命令都有短称，`python main.py <短称>` 与全名完全等价：
+
+| 全名 | 短称 | 全名 | 短称 |
+|---|---|---|---|
+| list | `ls` | fabric | `f` |
+| install | `i` | mod | `m` |
+| launch | `l` | java | `j` |
+| config | `c` | | |
+
+例：`python main.py ls --filter release`、`python main.py l 1.21.1 --name Steve`、
+`python main.py m search 小地图`。
+
+mod 支持两个来源：默认的 MC 百科 + Modrinth，以及 `--source curseforge`。
+CurseForge **全文搜索**需要免费 API Key（[console.curseforge.com](https://console.curseforge.com)
+申请后 `python main.py config set curseforge_api_key <KEY>`，或设环境变量 `CURSEFORGE_API_KEY`）；
+没配 Key 时会退化为按 slug 精确匹配，`--slug` 安装则始终免 Key。
 
 ## 功能
 
@@ -101,9 +120,8 @@ minecraft_launcher/
 ├── auth.py                  微软 OAuth2 / 离线身份
 ├── ms_login.py              浏览器窗口标题抓授权码
 ├── modloader.py             Fabric 安装
-├── mcmod.py                 MC 百科搜索 + Modrinth
+├── mcmod.py                 MC 百科搜索 + Modrinth / CurseForge 下载
 ├── game_launcher.py         启动参数构建与进程管理
-├── remote_config.py         远程配置（公告 / 推荐版本 / 更新检查）
 ├── sysinfo.py               系统位数探测（32 位适配）
 └── network/downloader.py    下载器（并发 / 续传 / 镜像）
 tests/smoke_test.py          离线冒烟测试

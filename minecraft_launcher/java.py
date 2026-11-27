@@ -90,7 +90,28 @@ class JavaManager:
     def java_exe_for(self, component):
         java_dir = self._java_dir_for(component)
         exe = os.path.join(java_dir, "bin", "java.exe" if os.name == "nt" else "java")
-        return exe if os.path.exists(exe) else None
+        if not os.path.exists(exe):
+            return None
+        # 旧版本装出来的运行时可能没有可执行位（Linux/macOS 上会 Permission denied），
+        # 这里顺手修好，避免用户必须删掉 runtime 重下
+        for rel in ("bin/java", "bin/keytool", "lib/jspawnhelper", "lib/jexec"):
+            path = os.path.join(java_dir, *rel.split("/"))
+            if os.path.exists(path):
+                self._ensure_executable(path)
+        return exe
+
+    @staticmethod
+    def _ensure_executable(path):
+        """确保文件可执行（仅 POSIX）。返回是否可执行。"""
+        if os.name == "nt":
+            return True
+        try:
+            if os.access(path, os.X_OK):
+                return True
+            os.chmod(path, os.stat(path).st_mode | 0o111)
+        except OSError:
+            pass
+        return os.access(path, os.X_OK)
 
     def install_java(self, component, progress_cb=None):
         """下载并安装官方 JRE 组件。返回 java.exe 路径。"""
@@ -155,7 +176,7 @@ class JavaManager:
         plain_tasks = [(u, d, s, sz) for u, d, s, sz, _, _, _ in tasks]
         self.dl.download_many(plain_tasks, total=len(plain_tasks))
 
-        # lzma 解压
+        # lzma 解压 + 可执行位
         failed = []
         for url, dl_dest, sha1, size, is_lzma, dest, is_exec in tasks:
             if not os.path.exists(dl_dest):
@@ -167,6 +188,11 @@ class JavaManager:
                     os.remove(dl_dest)
                 except Exception:
                     failed.append(dest)
+                    continue
+            # Java 运行时的 bin/java、lib/jspawnhelper 等必须可执行，
+            # 否则 Linux/macOS 上一启动就 Permission denied
+            if is_exec and not self._ensure_executable(dest):
+                failed.append(dest)
         if failed:
             raise RuntimeError(f"Java 运行时安装失败：{len(failed)} 个文件处理出错")
 

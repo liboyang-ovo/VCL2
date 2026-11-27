@@ -18,8 +18,8 @@ from minecraft_launcher.config import LauncherConfig                 # noqa: E40
 from minecraft_launcher.libraries import Rule, _matches_os           # noqa: E402
 from minecraft_launcher.version import VersionJSON                   # noqa: E402
 from minecraft_launcher.game_launcher import GameLauncher            # noqa: E402
+from minecraft_launcher.java import JavaManager                      # noqa: E402
 from minecraft_launcher.auth import offline_uuid                     # noqa: E402
-from minecraft_launcher.remote_config import normalize, RemoteConfig, _version_key  # noqa: E402
 from minecraft_launcher.network.downloader import Downloader  # noqa: E402
 import minecraft_launcher.config as cfgmod                                # noqa: E402
 import minecraft_launcher.sysinfo as sysinfo_mod                         # noqa: E402
@@ -55,6 +55,9 @@ class FakeLibManager:
 
     def ensure_libraries(self, version_j, progress_cb=None):
         return []
+
+    def native_classpath(self, version_j):
+        return [os.path.join(self.libraries_root, "natives", "lwjgl-natives.jar")]
 
     def extract_natives(self, version_id, version_j, progress_cb=None):
         return None
@@ -148,6 +151,7 @@ def test_build_command(tmp):
     joined = " ".join(cmd)
     check("主类存在", "net.minecraft.client.main.Main" in cmd, joined)
     check("classpath 含客户端 jar", "1.21.1.jar" in joined)
+    check("classpath 含 natives jar", "lwjgl-natives.jar" in joined)
     check("玩家名替换", "Steve" in joined)
     check("library_directory 替换", mc_dir.replace("\\", "\\") in joined or "libraries" in joined)
     check("未定义占位符被清空", "${" not in joined, joined)
@@ -159,32 +163,22 @@ def test_build_command(tmp):
     check("分辨率值正确", "854" in cmd2 and "480" in cmd2, " ".join(cmd2))
 
 
-def test_remote_config():
-    print("[远程配置]")
-    data = normalize({
-        "schema": 1,
-        "announcement": "  公告内容  ",
-        "announcement_level": "bogus",
-        "recommended_version": "1.21.1",
-        "latest": {"version": "1.2", "url": "https://example.com/dl"},
-        "mirrors": ["official", "bmclapi", "", 123],
-        "evil_field": "should be dropped",
-    })
-    check("公告去空白", data["announcement"] == "公告内容", data["announcement"])
-    check("非法等级回落 info", data["announcement_level"] == "info")
-    check("推荐版本", data["recommended_version"] == "1.21.1")
-    check("latest 保留", data.get("latest", {}).get("version") == "1.2")
-    check("未知字段丢弃", "evil_field" not in data)
-    check("mirrors 过滤非字符串", data["mirrors"] == ["official", "bmclapi"], data["mirrors"])
-
-    bad = normalize({"latest": {"version": "9", "url": "javascript:alert(1)"}})
-    check("拒绝非 http 的更新地址", "latest" not in bad)
-
-    check("版本比较 1.2 > 1.1", _version_key("1.2") > _version_key("1.1"))
-    check("版本比较 1.10 > 1.9", _version_key("1.10") > _version_key("1.9"))
-
-    rc = RemoteConfig("", None)
-    check("空地址不报错但不发请求", rc.fetch() == {} and rc.error)
+def test_java_executable(tmp):
+    print("[Java 运行时]")
+    if os.name == "nt":
+        check("Windows 无需可执行位", True)
+        return
+    mc = os.path.join(tmp, "java-mc")
+    exe = os.path.join(mc, "runtime", "java-runtime-test", "bin", "java")
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    with open(exe, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\n")
+    os.chmod(exe, 0o644)
+    jm = JavaManager(mc, None)
+    check("修复前没有可执行位", not os.access(exe, os.X_OK))
+    got = jm.java_exe_for("java-runtime-test")
+    check("返回自带 Java 路径", got == exe, got)
+    check("自动补上可执行位", os.access(exe, os.X_OK))
 
 
 def test_portable_config(tmp):
@@ -215,19 +209,6 @@ def test_portable_config(tmp):
             os.environ["VCL2_HOME"] = old_env
 
 
-def test_remote_url_migration():
-    print("[远程地址迁移]")
-    from minecraft_launcher.config import migrate_legacy_remote_url, CURRENT_REMOTE_URL
-    data = {"remote_config_url": "http://www.lbyovo.cn/config.json"}
-    changed = migrate_legacy_remote_url(data)
-    check("旧 http 地址升级为 https", changed and data["remote_config_url"] == CURRENT_REMOTE_URL,
-          data)
-    data2 = {"remote_config_url": "https://example.com/config.json"}
-    check("自定义地址不受影响", not migrate_legacy_remote_url(data2), data2)
-    data3 = {"remote_config_url": CURRENT_REMOTE_URL}
-    check("当前地址不重复处理", not migrate_legacy_remote_url(data3))
-
-
 def test_download_dedupe():
     print("[下载去重]")
     dl = Downloader(threads=4, mirror="official")
@@ -239,6 +220,102 @@ def test_download_dedupe():
     deduped = dl._dedupe(tasks)
     check("重复目标只保留一个", len(deduped) == 2, len(deduped))
     check("保留顺序不变", [t[1] for t in deduped] == ["libs/x.jar", "libs/y.jar"])
+
+
+def test_curseforge():
+    print("[CurseForge]")
+    from minecraft_launcher.mcmod import (forgecdn_url, cf_search_url, cf_files_url,
+                                          CurseForgeClient, CfWidgetClient, McModError)
+
+    check("forgecdn 直链", forgecdn_url(9575423, "jei.jar") ==
+          "https://mediafilez.forgecdn.net/files/9575/423/jei.jar",
+          forgecdn_url(9575423, "jei.jar"))
+    url = cf_search_url("小地图", limit=5, game_version="1.21.1")
+    check("搜索地址 gameId", "gameId=432" in url, url)
+    check("搜索地址默认 Fabric", "modLoaderType=4" in url, url)
+    check("搜索地址带版本", "gameVersion=1.21.1" in url, url)
+    check("关键词已转义", "searchFilter=" in url and " " not in url, url)
+    check("文件地址", cf_files_url(123, "1.21.1").startswith(
+        "https://api.curseforge.com/v1/mods/123/files?"), cf_files_url(123, "1.21.1"))
+
+    cf = CurseForgeClient("")
+    check("无 Key 标记", not cf.has_key)
+    try:
+        cf.search("jei")
+        check("无 Key 时拒绝搜索", False)
+    except McModError as e:
+        check("无 Key 时拒绝搜索", "console.curseforge.com" in str(e), str(e))
+
+    # cfwidget 挑文件：Fabric + 版本过滤、release 优先于更新的 beta、拼直链
+    fake = {"files": [
+        {"id": 1002003, "name": "mod-1.21.1-forge.jar", "type": "release",
+         "versions": ["1.21.1", "Forge"], "filesize": 10,
+         "uploaded_at": "2024-01-01", "version": "1.0"},
+        {"id": 4005006, "name": "mod-1.21.1-beta.jar", "type": "beta",
+         "versions": ["1.21.1", "Fabric"], "filesize": 20,
+         "uploaded_at": "2024-06-01", "version": "2.0"},
+        {"id": 7008009, "name": "mod-1.21.1-fabric.jar", "type": "release",
+         "versions": ["1.21.1", "Fabric"], "filesize": 30,
+         "uploaded_at": "2024-03-01", "version": "1.5"},
+    ]}
+    cw = CfWidgetClient()
+    cw.project = lambda slug_or_id, timeout=30: fake
+    pick = cw.pick("mod", "1.21.1", "fabric")
+    check("挑到 Fabric 文件", pick is not None and pick[0] == "mod-1.21.1-fabric.jar", pick)
+    check("release 优先于更新的 beta", pick is not None and pick[0].endswith("fabric.jar"), pick)
+    check("直链按文件 ID 拼出", pick is not None and
+          pick[1] == "https://mediafilez.forgecdn.net/files/7008/9/mod-1.21.1-fabric.jar",
+          pick and pick[1])
+    check("版本不匹配返回空", cw.pick("mod", "1.20.1", "fabric") is None)
+    check("加载器不匹配返回空", cw.pick("mod", "1.21.1", "quilt") is None)
+
+
+def test_ms_login():
+    print("[微软登录]")
+    import threading
+    from minecraft_launcher import ms_login
+
+    check("平台判断不再误伤 Linux", ms_login._WINDOWS == (sys.platform == "win32"))
+    check("读窗口标题不抛异常", isinstance(ms_login._window_titles(), list))
+    url = "https://login.live.com/oauth20_desktop.srf?code=M.R3_ABC-1&lc=1033"
+    check("从完整 URL 提取", ms_login.extract_code(url) == "M.R3_ABC-1",
+          ms_login.extract_code(url))
+    check("从 code= 片段提取", ms_login.extract_code("srf?code=XYZ&lc=1033") == "XYZ")
+    check("纯授权码直接用", ms_login.extract_code("abc123") == "abc123")
+    check("无 code 的地址返回空", ms_login.extract_code("https://example.com/x") is None)
+    check("空输入返回空", ms_login.extract_code("") is None)
+    check("窗口标题提取", ms_login._extract_code("登录 " + url) == "M.R3_ABC-1")
+    check("普通标题返回空", ms_login._extract_code("Just a title") is None)
+
+    ev = threading.Event()
+    ev.set()
+    check("取消后立即返回",
+          ms_login.get_code_from_browser("http://x", cancel_event=ev,
+                                         open_browser=False) is None)
+
+
+def test_cli_aliases():
+    print("[命令短称]")
+    from minecraft_launcher.cli import build_parser
+    import main as main_entry
+
+    pairs = [("ls", "list", []),
+             ("i", "install", ["1.21.1"]),
+             ("l", "launch", ["1.21.1"]),
+             ("f", "fabric", ["list", "1.21.1"]),
+             ("m", "mod", ["search", "jei"]),
+             ("j", "java", []),
+             ("c", "config", ["show"])]
+    ap = build_parser()
+    for alias, full, extra in pairs:
+        a1 = ap.parse_args([alias] + extra)
+        a2 = ap.parse_args([full] + extra)
+        check("%s <-> %s 解析一致" % (alias, full),
+              a1.command in (alias, full) and a1.func is a2.func,
+              (a1.command, a2.command))
+    check("入口识别全部短称",
+          all(a in main_entry.CLI_COMMANDS for a, _, _ in pairs))
+    check("未知短称不会误入", "x" not in main_entry.CLI_COMMANDS)
 
 
 def test_legacy_args():
@@ -268,9 +345,11 @@ def main():
         test_offline_uuid()
         test_config(tmp)
         test_build_command(tmp)
-        test_remote_config()
+        test_java_executable(tmp)
         test_download_dedupe()
-        test_remote_url_migration()
+        test_curseforge()
+        test_ms_login()
+        test_cli_aliases()
         test_legacy_args()
         test_portable_config(tmp)
     finally:

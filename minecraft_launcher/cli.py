@@ -29,7 +29,6 @@ from .game_launcher import GameLauncher
 from .network.downloader import Downloader
 from .modloader import FabricManager
 from . import sysinfo
-from .remote_config import RemoteConfig
 
 
 def build_context(args):
@@ -184,11 +183,25 @@ def cmd_fabric(args, ctx):
 
 
 def cmd_mod(args, ctx):
-    from .mcmod import McModSearcher, ModrinthClient, ModInstaller
+    from .mcmod import (McModSearcher, ModrinthClient, ModInstaller, McModError,
+                        curseforge_search, curseforge_pick)
 
+    source = getattr(args, "source", "mcmod") or "mcmod"
+    key = (ctx["cfg"].get("curseforge_api_key") or "")
     searcher = McModSearcher()
+
     if args.mod_cmd == "search":
-        items = searcher.search(args.keyword)
+        if source == "curseforge":
+            try:
+                items, keyless = curseforge_search(args.keyword, key)
+            except McModError as e:
+                print(e, file=sys.stderr)
+                return 2
+            if keyless:
+                print("提示：未配置 CurseForge API Key，本次按 slug 精确匹配「%s」；"
+                      "申请 Key 后可全文搜索" % args.keyword, file=sys.stderr)
+        else:
+            items = searcher.search(args.keyword)
         if args.json:
             print(json.dumps(items, ensure_ascii=False, indent=2))
             return 0
@@ -199,6 +212,42 @@ def cmd_mod(args, ctx):
 
     # install
     version_id = args.version
+    mc_ver = _mc_version_of(version_id)
+    slug = getattr(args, "slug", None)
+    if not slug and not args.keyword:
+        print("缺少关键词：要么给出搜索关键词，要么用 --slug 指定 CurseForge slug",
+              file=sys.stderr)
+        return 2
+
+    if source == "curseforge":
+        if slug:
+            items = [{"title": slug, "slug": slug, "url": "", "id": None,
+                      "source": "curseforge"}]
+        else:
+            try:
+                items, _keyless = curseforge_search(args.keyword, key)
+            except McModError as e:
+                print(e, file=sys.stderr)
+                return 2
+        if not items:
+            print("没有搜索到结果", file=sys.stderr)
+            return 1
+        item = items[0]
+        print("使用结果: %s" % item["title"])
+        try:
+            pick = curseforge_pick(item, mc_ver, "fabric", key)
+        except McModError as e:
+            print(e, file=sys.stderr)
+            return 1
+        if not pick:
+            print("未找到匹配 %s + Fabric 的 CurseForge 文件" % mc_ver, file=sys.stderr)
+            return 1
+        filename, url, _size, _vn = pick
+        installer = ModInstaller(ctx["dir"])
+        path = installer.install(version_id, filename, url)
+        print("已安装: %s" % path)
+        return 0
+
     items = searcher.search(args.keyword)
     if not items:
         print("没有搜索到结果", file=sys.stderr)
@@ -210,7 +259,6 @@ def cmd_mod(args, ctx):
         print("该 Mod 在 Modrinth 上没有下载页", file=sys.stderr)
         return 1
     client = ModrinthClient()
-    mc_ver = _mc_version_of(version_id)
     for slug in slugs:
         pick = client.pick(slug, mc_ver, "fabric")
         if pick:
@@ -233,26 +281,6 @@ def cmd_java(args, ctx):
     print("系统: %s" % sysinfo.arch_label())
     print("Java: %s" % exe)
     print("主版本: %s" % major)
-    return 0
-
-
-def cmd_remote(args, ctx):
-    """拉取远程配置并打印（用于调试自己的配置服务器）。"""
-    cfg = ctx["cfg"]
-    url = args.url or (cfg.get("remote_config_url") or "").strip()
-    if not url:
-        print("未配置远程地址：用 --url 指定，或 config set remote_config_url <地址>",
-              file=sys.stderr)
-        return 2
-    cache = os.path.join(os.path.dirname(cfg.path), "remote_config.json")
-    rc = RemoteConfig(url, cache)
-    data = rc.fetch()
-    if rc.error and not data:
-        print("获取失败：%s" % rc.error, file=sys.stderr)
-        return 1
-    if rc.error:
-        print("提示：本次使用缓存（%s）" % rc.error, file=sys.stderr)
-    print(json.dumps(data, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -312,17 +340,20 @@ def build_parser():
         parents=[common])
     sub = ap.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("list", parents=[common], help="列出可用版本")
+    p = sub.add_parser("list", aliases=["ls"], parents=[common],
+                       help="列出可用版本")
     p.add_argument("--filter", choices=["all", "release", "snapshot", "old"], default="all")
     p.add_argument("--limit", type=int, default=0, help="只显示前 N 个")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_list)
 
-    p = sub.add_parser("install", parents=[common], help="下载安装指定版本")
+    p = sub.add_parser("install", aliases=["i"], parents=[common],
+                       help="下载安装指定版本")
     p.add_argument("version")
     p.set_defaults(func=cmd_install)
 
-    p = sub.add_parser("launch", parents=[common], help="启动指定版本")
+    p = sub.add_parser("launch", aliases=["l"], parents=[common],
+                       help="启动指定版本")
     p.add_argument("version")
     p.add_argument("--name", help="离线玩家名")
     p.add_argument("--ram", type=int, help="最大内存 MB")
@@ -336,7 +367,8 @@ def build_parser():
     p.add_argument("--detach", action="store_true", help="启动后立即返回，不等游戏退出")
     p.set_defaults(func=cmd_launch)
 
-    p = sub.add_parser("fabric", parents=[common], help="Fabric 加载器")
+    p = sub.add_parser("fabric", aliases=["f"], parents=[common],
+                       help="Fabric 加载器")
     fsub = p.add_subparsers(dest="fabric_cmd", required=True)
     q = fsub.add_parser("list", parents=[common])
     q.add_argument("mc_version")
@@ -347,27 +379,32 @@ def build_parser():
     q.add_argument("--loader", required=True, help="Fabric loader 版本号")
     q.set_defaults(func=cmd_fabric)
 
-    p = sub.add_parser("mod", parents=[common], help="Mod 搜索与安装")
+    p = sub.add_parser("mod", aliases=["m"], parents=[common],
+                       help="Mod 搜索与安装")
     msub = p.add_subparsers(dest="mod_cmd", required=True)
     q = msub.add_parser("search", parents=[common])
     q.add_argument("keyword")
+    q.add_argument("--source", choices=["mcmod", "curseforge"], default="mcmod",
+                   help="搜索来源（curseforge 全文搜索需 API Key）")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=cmd_mod)
     q = msub.add_parser("install", parents=[common])
     q.add_argument("version")
-    q.add_argument("keyword")
+    q.add_argument("keyword", nargs="?",
+                   help="搜索关键词（用 --slug 指定 CurseForge slug 时可省略）")
+    q.add_argument("--source", choices=["mcmod", "curseforge"], default="mcmod",
+                   help="下载来源")
+    q.add_argument("--slug", help="直接按 CurseForge slug/ID 安装（免 API Key）")
     q.set_defaults(func=cmd_mod)
 
-    p = sub.add_parser("remote", parents=[common], help="拉取远程配置")
-    p.add_argument("--url", help="临时指定远程配置地址")
-    p.set_defaults(func=cmd_remote)
-
-    p = sub.add_parser("java", parents=[common], help="Java 检测")
+    p = sub.add_parser("java", aliases=["j"], parents=[common],
+                       help="Java 检测")
     jsub = p.add_subparsers(dest="java_cmd", required=False)
     jsub.add_parser("check", parents=[common]).set_defaults(func=cmd_java)
     p.set_defaults(func=cmd_java)
 
-    p = sub.add_parser("config", parents=[common], help="读写配置")
+    p = sub.add_parser("config", aliases=["c"], parents=[common],
+                       help="读写配置")
     csub = p.add_subparsers(dest="config_cmd", required=True)
     csub.add_parser("show", parents=[common]).set_defaults(func=cmd_config)
     q = csub.add_parser("get", parents=[common])

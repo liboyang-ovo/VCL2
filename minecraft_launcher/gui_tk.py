@@ -27,9 +27,11 @@ from .java import JavaManager
 from .auth import AuthManager, offline_uuid
 from .game_launcher import GameLauncher
 from .network.downloader import Downloader
-from .ms_login import get_code_from_browser
+from .ms_login import get_code_from_browser, extract_code
 from .modloader import FabricManager
-from .remote_config import RemoteConfig
+from .hidpi import SCALE, s, install as install_hidpi
+
+install_hidpi()
 
 WIN = "Microsoft YaHei UI" if os.name == "nt" else "Noto Sans CJK SC"
 MONO = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
@@ -116,7 +118,7 @@ def vertical_gradient(canvas, w, h, colors, horizontal=False):
                                 fill="#%02x%02x%02x" % tuple(colors[0]), outline="")
         return
     n = len(colors) - 1
-    span = w if horizontal else h
+    span = max(1, int(round(w if horizontal else h)))
     seg = max(1, span // n)
     for i in range(span):
         k = min(n - 1, i // seg)
@@ -230,8 +232,9 @@ class IconButton(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        w = self.winfo_width() or 32
-        h = self.winfo_height() or 32
+        # 取逻辑尺寸（设计像素），绘制坐标交给 hidpi 补丁换算
+        w = (self.winfo_width() or s(32)) / SCALE
+        h = (self.winfo_height() or s(32)) / SCALE
         if self._hover:
             rounded_rect(self, 2, 2, w - 2, h - 2, 7, fill=HOVER, outline="")
         cx, cy, r = w / 2.0, h / 2.0, min(w, h) * 0.22
@@ -305,8 +308,8 @@ class RButton(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        w = self.winfo_width() or int(float(self["width"]))
-        h = self.winfo_height() or int(float(self["height"]))
+        w = (self.winfo_width() or int(float(self["width"]))) / SCALE
+        h = (self.winfo_height() or int(float(self["height"]))) / SCALE
         k_fill, k_hover, k_fg, outline = self.STYLES[self._kind]
         fill = {"accent": ACCENT, "accent_hover": ACCENT_HOVER,
                 "surface2": SURFACE2, "hover": HOVER, "bg": BG,
@@ -324,6 +327,42 @@ class RButton(tk.Canvas):
         rounded_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill,
                      outline=BORDER if outline else fill)
         self.create_text(w / 2, h / 2, text=self._text, fill=fg, font=self._font)
+
+
+class CheckRow(tk.Canvas):
+    """自绘复选框：Tk 自带指示器不跟随 HiDPI 缩放，改用 Canvas 绘制。"""
+
+    BOX = 18
+    HEIGHT = 26
+
+    def __init__(self, master, text, variable):
+        self._var = variable
+        self._text = text
+        self._font = tkfont.Font(font=pick_font(9))
+        # 字体按 DPI 放大，量出来的宽度要换回设计像素
+        w = self.BOX + 8 + int(self._font.measure(text) / SCALE) + 2
+        bg = master["bg"] if "bg" in master.keys() else BG
+        tk.Canvas.__init__(self, master, width=w, height=self.HEIGHT, bg=bg,
+                           highlightthickness=0, bd=0, cursor="hand2")
+        self.bind("<Button-1>", self._toggle)
+        self._draw()
+
+    def _toggle(self, _e=None):
+        self._var.set(not self._var.get())
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        y0 = (self.HEIGHT - self.BOX) / 2.0
+        y1 = y0 + self.BOX
+        rounded_rect(self, 1, y0, 1 + self.BOX, y1, 3,
+                     fill=SURFACE2, outline=BORDER)
+        if self._var.get():
+            self.create_line(5, y0 + self.BOX / 2, 8.5, y1 - 5,
+                             13, y0 + 5, fill=ACCENT, width=2,
+                             capstyle="round", joinstyle="round")
+        self.create_text(self.BOX + 9, self.HEIGHT / 2, text=self._text,
+                         anchor="w", fill=TEXT, font=self._font)
 
 
 class VersionGrid(tk.Canvas):
@@ -401,9 +440,11 @@ class VersionGrid(tk.Canvas):
         return None
 
     def _hit(self, x, y):
-        cy = self.canvasy(y)
+        # 事件坐标和 canvasy() 都是屏幕像素，换算回设计像素
+        cx = x / SCALE
+        cy = self.canvasy(y) / SCALE
         for x1, y1, x2, y2, idx in self._rects:
-            if x1 <= x <= x2 and y1 <= cy <= y2:
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
                 return idx
         return -1
 
@@ -450,8 +491,8 @@ class VersionGrid(tk.Canvas):
         total = max(1, self._total_height())
         y1 = self._card_y(idx)
         y2 = y1 + self.CARD_H
-        top = self.canvasy(0)
-        h = self.winfo_height()
+        top = self.canvasy(0) / SCALE
+        h = self.winfo_height() / SCALE
         if y1 < top:
             self.yview_moveto(y1 / float(total))
         elif y2 > top + h:
@@ -460,13 +501,15 @@ class VersionGrid(tk.Canvas):
     def _render(self):
         self.delete("all")
         self._rects = []
-        w = self.winfo_width()
+        w = self.winfo_width() / SCALE
         if w <= 1:
             return
-        self.configure(scrollregion=(0, 0, w, max(self._total_height(),
-                                                  self.winfo_height())))
+        total = self._total_height()
+        # scrollregion 用屏幕像素（item 坐标已被 hidpi 放大）
+        self.configure(scrollregion=(0, 0, s(w),
+                                     max(s(total), self.winfo_height())))
         if not self._items:
-            self.create_text(w / 2, max(80, self.winfo_height() / 2),
+            self.create_text(w / 2, max(80, self.winfo_height() / SCALE / 2),
                              text="没有可显示的版本", fill=DIM, font=pick_font(10))
             return
         cw = self._card_w(w)
@@ -532,7 +575,8 @@ class Hero(tk.Canvas):
 
     def _render(self):
         self.delete("all")
-        w, h = self.winfo_width(), self.winfo_height()
+        w = self.winfo_width() / SCALE
+        h = self.winfo_height() / SCALE
         if w <= 1:
             return
         vertical_gradient(self, w, h, HERO_GRAD)
@@ -562,9 +606,10 @@ class Splash(tk.Toplevel):
         self.configure(bg=BG)
         self._cw, self._ch = 560, 300
         title = title or constants.APP_NAME
-        x = (self.winfo_screenwidth() - self._cw) // 2
-        y = (self.winfo_screenheight() - self._ch) // 2 - 40
-        self.geometry("%dx%d+%d+%d" % (self._cw, self._ch, x, y))
+        gw, gh = s(self._cw), s(self._ch)
+        x = (self.winfo_screenwidth() - gw) // 2
+        y = (self.winfo_screenheight() - gh) // 2 - s(40)
+        self.geometry("%dx%d+%d+%d" % (gw, gh, x, y))
         self.attributes("-topmost", True)
         try:
             self.attributes("-alpha", 0.0)
@@ -667,17 +712,14 @@ class App(tk.Tk):
         self._launching = False
         self._log_lines = []
         self._splash = None
-        self._banner_info = None
 
         self.title(constants.WINDOW_TITLE)
-        self.geometry("1140x740")
-        self.minsize(1000, 620)
+        self.geometry("%dx%d" % (s(1140), s(740)))
+        self.minsize(s(1000), s(620))
         self.configure(bg=BG)
 
         self._set_window_icon()
         self._build_managers()
-        self.remote = RemoteConfig(self.cfg.get("remote_config_url", ""),
-                                   self._remote_cache_path())
         self._style_ttk()
         self._build_ui()
         self._load_config()
@@ -715,9 +757,6 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
 
-    def _remote_cache_path(self):
-        return os.path.join(os.path.dirname(self.cfg.path), "remote_config.json")
-
     def _build_managers(self):
         mc_dir = self.cfg.minecraft_dir
         self.dl = Downloader(constants.DEFAULT_THREADS, mirror=self.cfg["mirror"])
@@ -742,19 +781,19 @@ class App(tk.Tk):
             pass
         style.configure("TCombobox", fieldbackground=SURFACE2, background=SURFACE2,
                         foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
-                        lightcolor=BORDER, darkcolor=BORDER, padding=5)
+                        lightcolor=BORDER, darkcolor=BORDER, padding=s(5))
         style.map("TCombobox", fieldbackground=[("readonly", SURFACE2)],
                   foreground=[("readonly", TEXT)])
         style.configure("TSpinbox", fieldbackground=SURFACE2, background=SURFACE2,
                         foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
-                        lightcolor=BORDER, darkcolor=BORDER, padding=4)
+                        lightcolor=BORDER, darkcolor=BORDER, padding=s(4))
         style.configure("TScale", background=SURFACE, troughcolor=SURFACE2,
                         bordercolor=SURFACE2, lightcolor=ACCENT, darkcolor=ACCENT)
         style.configure("Vertical.TScrollbar", background=SURFACE2, troughcolor=SURFACE,
                         bordercolor=SURFACE, arrowcolor=MUTED, gripcount=0)
         style.configure("TProgressbar", background=ACCENT, troughcolor=SURFACE2,
                         bordercolor=SURFACE2, lightcolor=ACCENT, darkcolor=ACCENT,
-                        thickness=4)
+                        thickness=s(4))
 
     # ---------------- 界面搭建 ----------------
     def _build_ui(self):
@@ -764,13 +803,6 @@ class App(tk.Tk):
         self._body.pack(fill="both", expand=True, padx=18, pady=(14, 12))
         body = self._body
 
-        # 公告条（默认隐藏，拿到远程配置后再显示）
-        self.banner = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER,
-                               highlightthickness=1)
-        self._banner_label = tk.Label(self.banner, text="", bg=SURFACE, fg=TEXT,
-                                      font=pick_font(9), anchor="w", justify="left")
-        self._banner_label.pack(fill="x", padx=12, pady=8)
-        self._render_banner()
         self._build_left(body)
         self._build_right(body)
 
@@ -780,7 +812,7 @@ class App(tk.Tk):
 
         def redraw(_e=None):
             bar.delete("all")
-            w = max(2, bar.winfo_width())
+            w = max(2, bar.winfo_width() / SCALE)
             vertical_gradient(bar, w, 64, HEADER_GRAD, horizontal=True)
             bar.create_line(0, 63, w, 63, fill=BORDER)
             # 标志：和程序图标一致的「圆角底 + 方块」
@@ -1102,7 +1134,6 @@ class App(tk.Tk):
 
     def _versions_ok(self, versions):
         self._close_splash()
-        self._fetch_remote()
         self._progress_idle()
         self._set_status("就绪", GREEN)
         self._versions = list(versions)
@@ -1112,64 +1143,6 @@ class App(tk.Tk):
                 self._versions.append(_LocalVersion(vid, vtype))
         self._installed = self._scan_installed()
         self._apply_filter()
-
-    def _fetch_remote(self, retry=0):
-        if not self.cfg.get("remote_config_enabled", True):
-            return
-        url = (self.cfg.get("remote_config_url") or "").strip()
-        if not url:
-            return
-        self.remote.url = url
-
-        def work():
-            return self.remote.fetch()
-
-        def ok(_data):
-            if self.remote.error:
-                self._log("远程配置获取失败：" + self.remote.error)
-                # 后台没起来时过一分钟再试，最多 3 次
-                if retry < 3:
-                    self.after(60000, lambda: self._fetch_remote(retry + 1))
-            else:
-                self._log("远程配置已更新（%s）" % url)
-            text = self.remote.announcement
-            if text:
-                self._banner_info = (text, self.remote.get("announcement_level", "info"))
-                self._render_banner()
-            rec = self.remote.get("recommended_version")
-            if rec:
-                self._log("推荐版本：" + rec)
-            if self.remote.newer_version_than(VERSION_OF_APP):
-                latest = self.remote.get("latest") or {}
-                if latest.get("url"):
-                    if messagebox.askyesno(
-                            "发现新版本",
-                            "VCL2 %s 已发布，当前版本 %s。\n要打开下载页面吗？"
-                            % (latest.get("version"), VERSION_OF_APP)):
-                        webbrowser.open(latest["url"])
-
-        self._run_bg(work, ok)
-
-    def _render_banner(self):
-        if not self._banner_info:
-            try:
-                self.banner.pack_forget()
-            except Exception:  # noqa: BLE001
-                pass
-            return
-        text, level = self._banner_info
-        color = {"info": ACCENT, "warning": YELLOW, "critical": RED}.get(level, ACCENT)
-        try:
-            self._banner_label.configure(text=text, fg=color)
-            self.banner.pack(fill="x", padx=18, pady=(8, 0), before=self._body)
-            # 公告条会占掉一行高度，把窗口撑高一点，避免底部被裁
-            if not getattr(self, "_banner_expanded", False):
-                self._banner_expanded = True
-                self.update_idletasks()
-                h = self.banner.winfo_height() + 8
-                self.geometry("%dx%d" % (self.winfo_width(), self.winfo_height() + h))
-        except Exception:  # noqa: BLE001
-            pass
 
     def _scan_installed(self):
         result = set()
@@ -1406,7 +1379,11 @@ class _Dialog(tk.Toplevel):
     def __init__(self, master, title, size="560x460"):
         tk.Toplevel.__init__(self, master)
         self.title(title)
-        self.geometry(size)
+        try:
+            w, h = size.split("x", 1)
+            self.geometry("%dx%d" % (s(int(w)), s(int(h))))
+        except ValueError:
+            self.geometry(size)
         self.configure(bg=BG)
         self.transient(master)
         self.grab_set()
@@ -1448,9 +1425,7 @@ class SettingsDialog(_Dialog):
         for text, var in (("自动下载官方 Java 运行时", self.auto_java_var),
                           ("全屏启动", self.fullscreen_var),
                           ("关闭 HTTPS 证书校验（仅证书异常的网络）", self.insecure_var)):
-            tk.Checkbutton(self.body, text=text, variable=var, bg=BG, fg=TEXT,
-                           selectcolor=SURFACE2, activebackground=BG,
-                           activeforeground=TEXT, font=pick_font(9)).pack(anchor="w")
+            CheckRow(self.body, text, var).pack(anchor="w")
 
         row = tk.Frame(self.body, bg=BG)
         row.pack(fill="x", pady=5)
@@ -1483,15 +1458,6 @@ class SettingsDialog(_Dialog):
                     textvariable=self.min_ram_var).pack(side="left")
         tk.Label(row, text="初始(MB)", bg=BG, fg=DIM,
                  font=pick_font(8)).pack(side="left", padx=4)
-
-        self.remote_url_var = tk.StringVar(value=cfg.get("remote_config_url", ""))
-        _field(self.body, "远程配置", self.remote_url_var)
-        self.remote_enabled_var = tk.BooleanVar(
-            value=bool(cfg.get("remote_config_enabled", True)))
-        tk.Checkbutton(self.body, text="启动时拉取远程配置（公告 / 推荐版本 / 更新提示）",
-                       variable=self.remote_enabled_var, bg=BG, fg=TEXT,
-                       selectcolor=SURFACE2, activebackground=BG,
-                       activeforeground=TEXT, font=pick_font(9)).pack(anchor="w")
 
         self.dir_var = tk.StringVar(value=cfg.minecraft_dir)
         row = _field(self.body, "游戏目录", self.dir_var)
@@ -1532,8 +1498,6 @@ class SettingsDialog(_Dialog):
         c["game_args"] = self.game_args_var.get().strip()
         c["fullscreen"] = bool(self.fullscreen_var.get())
         c["insecure_ssl"] = bool(self.insecure_var.get())
-        c["remote_config_url"] = self.remote_url_var.get().strip()
-        c["remote_config_enabled"] = bool(self.remote_enabled_var.get())
         new_dir = self.dir_var.get().strip()
         if new_dir:
             c["game_dir"] = new_dir
@@ -1620,12 +1584,15 @@ class FabricDialog(_Dialog):
 class ModDialog(_Dialog):
     def __init__(self, master, version_id):
         _Dialog.__init__(self, master, "搜索 Mod", "780x580")
-        from .mcmod import McModSearcher, ModrinthClient, ModInstaller
+        from .mcmod import (McModSearcher, ModrinthClient, ModInstaller,
+                            curseforge_search, curseforge_pick)
 
         self.version_id = version_id
         self.searcher = McModSearcher()
         self.modrinth = ModrinthClient()
         self.installer = ModInstaller(master.launcher.minecraft_dir)
+        self.curseforge_search = curseforge_search
+        self.curseforge_pick = curseforge_pick
         self.items = []
         self._app = master if isinstance(master, App) else None
 
@@ -1633,6 +1600,16 @@ class ModDialog(_Dialog):
                  font=(WIN, 14, "bold")).pack(anchor="w")
         tk.Label(self.body, text="安装到：%s" % version_id, bg=BG, fg=MUTED,
                  font=pick_font(9)).pack(anchor="w", pady=(4, 10))
+
+        row = tk.Frame(self.body, bg=BG)
+        row.pack(fill="x", pady=(0, 6))
+        tk.Label(row, text="来源", bg=BG, fg=MUTED, font=pick_font(9), width=6,
+                 anchor="w").pack(side="left")
+        self.source_var = tk.StringVar(value="MC 百科")
+        ttk.Combobox(row, textvariable=self.source_var, state="readonly",
+                     width=16, values=("MC 百科", "CurseForge")).pack(side="left")
+        tk.Label(row, text="CurseForge 全文搜索需免费 API Key（config set curseforge_api_key）",
+                 bg=BG, fg=DIM, font=pick_font(8)).pack(side="left", padx=(10, 0))
 
         row = tk.Frame(self.body, bg=BG)
         row.pack(fill="x")
@@ -1670,6 +1647,9 @@ class ModDialog(_Dialog):
         RButton(btns, "关闭", self.destroy, width=90,
                 height=34).pack(side="right")
 
+    def _cf_key(self):
+        return (self._app.cfg.get("curseforge_api_key") or "") if self._app else ""
+
     def _search(self):
         kw = self.kw_var.get().strip()
         if not kw or not self._app:
@@ -1677,14 +1657,22 @@ class ModDialog(_Dialog):
         self.status_var.set("搜索中 ...")
         self.listbox.delete(0, "end")
         self.items = []
+        cf_mode = self.source_var.get() == "CurseForge"
 
-        def ok(items):
+        def work():
+            if cf_mode:
+                return self.curseforge_search(kw, self._cf_key())
+            return self.searcher.search(kw), False
+
+        def ok(result):
+            items, keyless = result
             self.items = items
-            self.status_var.set("找到 %d 条结果" % len(items))
+            note = "（无 API Key，按 slug 精确匹配）" if keyless else ""
+            self.status_var.set("找到 %d 条结果%s" % (len(items), note))
             for it in items:
                 self.listbox.insert("end", it["title"])
 
-        self._app._run_bg(lambda: self.searcher.search(kw), ok,
+        self._app._run_bg(work, ok,
                           lambda m: self.status_var.set("搜索失败：" + m))
 
     def _open_page(self):
@@ -1700,10 +1688,17 @@ class ModDialog(_Dialog):
         self.status_var.set("正在解析下载地址 ...")
 
         def work():
+            mc_ver = _mc_version_of(self.version_id)
+            if item.get("source") == "curseforge":
+                pick = self.curseforge_pick(item, mc_ver, "fabric", self._cf_key())
+                if not pick:
+                    raise RuntimeError("未找到匹配 %s + Fabric 的 CurseForge 文件"
+                                       % mc_ver)
+                filename, url, _size, _vn = pick
+                return self.installer.install(self.version_id, filename, url)
             slugs = self.searcher.get_modrinth_slugs(item["url"])
             if not slugs:
                 raise RuntimeError("该 Mod 在 Modrinth 上未找到下载页")
-            mc_ver = _mc_version_of(self.version_id)
             for slug in slugs:
                 pick = self.modrinth.pick(slug, mc_ver, "fabric")
                 if pick:
@@ -1782,9 +1777,11 @@ class MsLoginDialog(_Dialog):
             return False
 
     def _finish(self):
-        code = (self.code_var.get() or "").strip()
+        # 兼容粘贴整段跳转 URL、code= 片段或纯授权码
+        code = extract_code(self.code_var.get()) or ""
         if not code:
-            self.status_var.set("还没有授权码，请先完成浏览器登录")
+            self.status_var.set("还没有授权码：完成浏览器登录后，粘贴地址栏中 "
+                                "code= 后面的内容（整段地址也行）")
             return
         self.result_code = code
         self._cancel.set()

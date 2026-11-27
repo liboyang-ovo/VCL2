@@ -13,8 +13,9 @@
 import os
 import sys
 
-CLI_COMMANDS = ("list", "install", "launch", "fabric", "mod", "java",
-                "config", "remote")
+# 命令与短称（短称用于 python main.py <短称> 直接进 CLI）
+CLI_COMMANDS = ("list", "ls", "install", "i", "launch", "l", "fabric", "f",
+                "mod", "m", "java", "j", "config", "c")
 VERSION = "2.0.6"
 
 

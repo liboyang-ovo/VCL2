@@ -31,8 +31,7 @@ class LauncherConfig:
         "mirror": "official",    # "official" | "bmclapi"
         "insecure_ssl": False,   # 关闭 HTTPS 证书校验（仅用于证书异常的网络）
         "theme": "dark",         # "dark" | "light"
-        "remote_config_url": "https://vcl2.lbyovo.cn/config.json",  # 远程配置地址
-        "remote_config_enabled": True,  # 是否启动时拉取远程配置
+        "curseforge_api_key": "",  # CurseForge API Key（mod 全文搜索用）
     }
 
     def __init__(self, path):
@@ -72,12 +71,6 @@ class LauncherConfig:
             self.data.update({k: v for k, v in loaded.items() if k in self.DEFAULTS})
         except (FileNotFoundError, json.JSONDecodeError):
             pass
-        # 旧版本的远程地址（http / www 域名）升级成现在的 https 地址
-        if migrate_legacy_remote_url(self.data):
-            try:
-                self.save()
-            except OSError:
-                pass
 
     def save(self):
         parent = os.path.dirname(self.path)
@@ -100,29 +93,6 @@ def _env_home():
         if value:
             return value
     return ""
-
-
-CURRENT_REMOTE_URL = "https://vcl2.lbyovo.cn/config.json"
-
-LEGACY_REMOTE_URLS = (
-    "http://www.lbyovo.cn/config.json",
-    "http://lbyovo.cn/config.json",
-    "http://vcl2.lbyovo.cn/config.json",
-    "https://www.lbyovo.cn/config.json",
-)
-
-
-def migrate_legacy_remote_url(data):
-    """把老的远程配置地址换成现在的 https 地址，返回是否改动过。"""
-    url = (data.get("remote_config_url") or "").strip()
-    if not url:
-        return False
-    if url == CURRENT_REMOTE_URL:
-        return False
-    if url in LEGACY_REMOTE_URLS or ("lbyovo.cn" in url and not url.startswith(CURRENT_REMOTE_URL)):
-        data["remote_config_url"] = CURRENT_REMOTE_URL
-        return True
-    return False
 
 
 def home_dir():

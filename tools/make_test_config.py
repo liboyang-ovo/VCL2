@@ -4,7 +4,6 @@
 环境变量：
   VCL2_HOME        配置根目录（默认 .testhome）
   VCL2_THEME       dark / light
-  VCL2_REMOTE      远程配置地址（可空）
   VCL2_VERSION     预设选中版本（默认 1.21.1）
 """
 
@@ -13,7 +12,6 @@ import os
 
 home = os.environ.get("VCL2_HOME") or os.path.join(os.getcwd(), ".testhome")
 theme = os.environ.get("VCL2_THEME") or "dark"
-remote = os.environ.get("VCL2_REMOTE") or ""
 version = os.environ.get("VCL2_VERSION") or "1.21.1"
 
 base = os.path.join(home, ".vcl2")
@@ -27,8 +25,6 @@ if os.path.exists(path):
     except Exception:  # noqa: BLE001
         cfg = {}
 
-if remote:
-    cfg["remote_config_url"] = remote
 cfg.update({
     "username": "Steve",
     "max_ram": 4096,
@@ -36,7 +32,6 @@ cfg.update({
     "version": version,
     "mirror": "bmclapi",
     "theme": theme,
-    "remote_config_enabled": True,
 })
 json.dump(cfg, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print("config ->", path, "| theme:", theme, "| remote:", remote or "(none)")
+print("config ->", path, "| theme:", theme)

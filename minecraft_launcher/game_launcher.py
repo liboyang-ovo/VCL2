@@ -51,6 +51,9 @@ class GameLauncher:
         client_jar = os.path.join(mc_dir, "versions", version_id, f"{version_id}.jar")
         if not os.path.exists(client_jar):
             raise LaunchError(f"缺少客户端文件 {client_jar}")
+        # natives jar 也要进 classpath：LWJGL 3.3+ 会自己从 jar 里解压原生库
+        classpath_entries = [client_jar] + lib_classpath + \
+            self.lib_mgr.native_classpath(version_j)
 
         # ---------- natives 目录 ----------
         natives_dir = os.path.join(mc_dir, "versions", version_id, f"{version_id}-natives")
@@ -87,7 +90,7 @@ class GameLauncher:
             "natives_directory": natives_dir,
             "launcher_name": launcher_name,
             "launcher_version": launcher_version,
-            "classpath": os.pathsep.join([client_jar] + lib_classpath),
+            "classpath": os.pathsep.join(classpath_entries),
             "classpath_separator": os.pathsep,
             "library_directory": self.lib_mgr.libraries_root,
             "assets_root": assets_root,
